@@ -1,0 +1,470 @@
+name: Build & Test
+
+on:
+  push:
+    branches: ['*']
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - 'docs/archive/**'
+      - '*.md'
+      - '.github/copilot-instructions.md'
+  workflow_dispatch:
+
+# Cancel in-progress runs on the same branch to conserve runner minutes
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+env:
+  DOTNET_NOLOGO: false
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+  DOTNET_ROLL_FORWARD: Major
+  CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+  GITHUB_ACTIONS: 'true'
+
+jobs:
+  # ─────────────────────────────────────────────
+  #  Stage 0: Unified Native C++ & Vulkan Matrix
+  # ─────────────────────────────────────────────
+  native-build-matrix:
+    name: Native Build Matrix (${{ matrix.os }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows
+            runner: windows-latest
+            shell: pwsh
+            build-config: Release
+          - os: linux
+            runner: ubuntu-latest
+            shell: bash
+            build-config: Release
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+
+      - name: Install Linux Build Dependencies
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build build-essential libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl1-mesa-dev
+          cmake --version
+          gcc --version
+
+      - name: Configure CMake
+        run: cmake -B native/build -S native
+
+      - name: Build Unified Native Targets
+        run: cmake --build native/build --config ${{ matrix.build-config }} --parallel
+
+      - name: Run Native Unit Tests (CTest)
+        run: ctest --test-dir native/build --output-on-failure -C ${{ matrix.build-config }}
+
+      - name: Standalone Linux NativeGuard Build and Test
+        if: matrix.os == 'linux'
+        run: |
+          cmake -S native/proxies/native_guard -B native/proxies/native_guard/build-linux -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror -Wno-clobbered -Wno-stringop-truncation -Wno-format-truncation"
+          cmake --build native/proxies/native_guard/build-linux --config Release
+          ctest --test-dir native/proxies/native_guard/build-linux --output-on-failure
+          if readelf -d native/proxies/native_guard/build-linux/libkongor_native_guard.so | grep -q "libstdc++"; then
+            echo "[FAIL] libkongor_native_guard.so links libstdc++.so.6 (ABI collision with HoN LLVM libc++.so.1)!"
+            exit 1
+          fi
+          LD_PRELOAD=./native/proxies/native_guard/build-linux/libkongor_native_guard.so ./native/proxies/native_guard/build-linux/linux_queue_arcade_tests
+
+      - name: Upload Windows Native Artifacts
+        if: matrix.os == 'windows' && always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-windows-binaries
+          path: |
+            native/build/**/*.dll
+            native/build/**/*.exe
+            native/bin/kongor-cas*
+            native/bin/kongor-metagen*
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload Linux Native Artifacts
+        if: matrix.os == 'linux' && always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-linux-binaries
+          path: |
+            native/build/**/*.so
+            native/build/**/luac51
+            native/bin/kongor-cas*
+            native/bin/kongor-metagen*
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # ─────────────────────────────────────────────
+  #  Stage 0.5: Local-vs-CI Gate Parity & Hermetic Pytest
+  # ─────────────────────────────────────────────
+  gate-and-python-parity:
+    name: Inner-Loop Gate, Obligations, Mutants & Hermetic Pytest
+    needs: native-build-matrix
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download Windows Native Binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: native-windows-binaries
+          path: native
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          global-json-file: global.json
+          dotnet-quality: 'ga'
+          cache: true
+          cache-dependency-path: Directory.Packages.props
+
+      - name: Run 6-Tier Inner-Loop Quality Gate
+        run: ./scripts/gate_check.ps1
+
+      - name: Verify Reconstruction Evidence Dossier Obligations (Strict)
+        run: ./scripts/verify_evidence_obligations.ps1 -All -Strict
+
+      - name: Verify MCP Issue Knowledge Base Schema & Index Parity
+        run: ./scripts/kongor_mcp_issues.ps1 -Action check
+
+      - name: Build LuaVerifier for Hermetic Gate Mutants
+        run: dotnet build src/tools/lua-verifier/LuaVerifier.csproj -c Release -v minimal
+
+      - name: Run Gate Integrity & Hermetic Mutant Suite
+        run: ./scripts/test_gate_mutants.ps1
+
+      - name: Run Secret Scrubbing & Local PII Guard on Tracked Cleanroom Files
+        run: |
+          . ./scripts/lib/Test-KongorSecretScrub.ps1
+          $repo = (Get-Location).Path
+          $files = git ls-files src scripts tests docs config infra tools native .agents .github | Where-Object { $_ -notmatch '(?:blender-|ComfyUI|clangd_|forge-scraper|\.(?:png|jpg|dds|tga|s2z|dll|exe|so(?:\.\d+)*|dylib|jar|pcapng|mp3|ogg|wav|webm|mp4|bin|onnx|wasm|svg|css|map|min\.js|json)$)' -and (Test-Path -LiteralPath $_ -PathType Leaf) } | ForEach-Object { (Resolve-Path -LiteralPath $_).Path }
+          $sec = Test-KongorSecretLeakage -RepoRoot $repo -CandidateFiles $files
+          if (-not $sec.Passed) {
+            $sec.Leaks | Format-Table -AutoSize | Out-String | Write-Host
+            throw "Test-KongorSecretLeakage failed with $($sec.TotalLeaks) leak(s)."
+          }
+          $pii = Test-KongorLocalPiiGuard -RepoRoot $repo -CandidateFiles $files
+          if (-not $pii.Passed) {
+            $pii.Findings | Format-Table -AutoSize | Out-String | Write-Host
+            throw "Test-KongorLocalPiiGuard failed with $($pii.Findings.Count) finding(s)."
+          }
+          Write-Host "[PASS] Secret & Local PII Scrub Guard passed across $($files.Count) files."
+
+      - name: Run Hermetic Python Suites (Isolated --repo-root AssetDB + VFS/Gate/Export Tests)
+        run: |
+          $isolatedRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("kongor_ci_assetdb_" + [guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path (Join-Path (Join-Path $isolatedRoot "games") ".asset_manifest") -Force | Out-Null
+          try {
+            python tools/assetdb/sync_record.py --init-schema --repo-root "$isolatedRoot"
+            if ($LASTEXITCODE -ne 0) { throw "AssetDB isolated --repo-root schema init failed ($LASTEXITCODE)" }
+
+            $pytestSuites = @(
+              "tools/assetdb/test_canonical_architecture.py",
+              "tools/assetdb/test_kpatch_preview_guards.py",
+              "tools/assetdb/test_assetdb.py",
+              "tests/unit"
+            )
+            if (Test-Path -LiteralPath "tests/export/test_public_github_export.py") {
+              $pytestSuites += "tests/export/test_public_github_export.py"
+            }
+            python -m pip install --quiet pytest pyyaml pefile capstone pillow numpy opencv-python-headless
+            python -m pytest @pytestSuites -q
+            if ($LASTEXITCODE -ne 0) { throw "Hermetic pytest suite failed ($LASTEXITCODE)" }
+          } finally {
+            if (Test-Path -LiteralPath $isolatedRoot) {
+              Remove-Item -LiteralPath $isolatedRoot -Recurse -Force
+            }
+          }
+
+  # ─────────────────────────────────────────────
+  #  Stage 1: Build + Unit Tests Matrix
+  # ─────────────────────────────────────────────
+  build-and-unit-tests:
+    name: Build & Unit Tests (${{ matrix.os }})
+    needs: native-build-matrix
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows
+            runner: windows-latest
+            native-artifact: native-windows-binaries
+          - os: linux
+            runner: ubuntu-latest
+            native-artifact: native-linux-binaries
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download Native Binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ matrix.native-artifact }}
+          path: native
+
+      - name: Restore Execute Permissions on Linux Native Binaries
+        if: matrix.os == 'linux'
+        shell: bash
+        run: |
+          find native -type f \( -name "luac51" -o -name "kongor-*" -o -name "*.so*" \) -exec chmod +x {} + || true
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          global-json-file: global.json
+          dotnet-quality: 'ga'
+          cache: true
+          cache-dependency-path: Directory.Packages.props
+
+      - name: Restore Packages
+        run: dotnet restore ProjectKongor.slnx -v minimal
+
+      - name: Build (Release)
+        run: dotnet build ProjectKongor.slnx -c Release --no-restore -v minimal
+
+      - name: Run Unit Tests with Coverage via Kongor CLI
+        run: ./kongor.ps1 test unit --coverage -c Release -v normal
+
+      - name: Run TAO MCP Stdio Subprocess & NetGuard Conformance Suite
+        run: |
+          python -m pip install --quiet pytest psutil
+          python -m pytest tests/python/test_tao_mcp_stdio_conformance.py -v
+
+      - name: Upload Test Results & Coverage Report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unit-test-results-and-coverage-${{ matrix.os }}
+          path: |
+            TestResults/
+            logs/
+            **/*.trx
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ─────────────────────────────────────────────
+  #  Stage 2: Integration Tests (Testcontainers + Linux Docker)
+  # ─────────────────────────────────────────────
+  integration-tests:
+    name: Integration Tests
+    needs: native-build-matrix
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download Linux Native Binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: native-linux-binaries
+          path: native
+
+      - name: Restore Execute Permissions on Linux Native Binaries
+        shell: bash
+        run: |
+          find native -type f \( -name "luac51" -o -name "kongor-*" -o -name "*.so*" \) -exec chmod +x {} + || true
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          global-json-file: global.json
+          dotnet-quality: 'ga'
+          cache: true
+          cache-dependency-path: Directory.Packages.props
+
+      - name: Restore Packages
+        run: dotnet restore ProjectKongor.slnx -v minimal
+
+      - name: Build (Release)
+        run: dotnet build ProjectKongor.slnx -c Release --no-restore -v minimal
+
+      - name: Run Integration Tests via Kongor CLI
+        run: ./kongor.ps1 test integration -c Release -v normal
+
+      - name: Upload Test Results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: integration-test-results
+          path: |
+            TestResults/
+            logs/
+            **/*.trx
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ─────────────────────────────────────────────
+  #  Stage 3: AOT Compatibility Guard
+  # ─────────────────────────────────────────────
+  aot-verify:
+    name: AOT & Trimming Compatibility
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          global-json-file: global.json
+          dotnet-quality: 'ga'
+
+      - name: Run AOT Verification Guard
+        run: ./scripts/verify-aot.ps1 -Configuration Release -RuntimeIdentifier win-x64
+
+  # ─────────────────────────────────────────────
+  #  Stage 4: CodeQL Static Application Security Testing (SAST)
+  # ─────────────────────────────────────────────
+  codeql-analysis:
+    name: CodeQL Security Analysis (C#)
+    if: ${{ !github.event.repository.private }}
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          global-json-file: global.json
+          dotnet-quality: 'ga'
+          cache: true
+          cache-dependency-path: Directory.Packages.props
+
+      - name: Restore Packages
+        run: dotnet restore ProjectKongor.slnx -v minimal
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@9418214df1f2c4b8128c770156c409013b07d6b9 # v3
+        with:
+          languages: csharp
+          build-mode: manual
+          queries: security-extended,security-and-quality
+
+      - name: Build Solution for CodeQL Analysis
+        run: dotnet build ProjectKongor.slnx -c Release --no-restore -v minimal
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@9418214df1f2c4b8128c770156c409013b07d6b9 # v3
+        with:
+          category: "/language:csharp"
+          upload: ${{ !github.event.repository.private }}
+
+  # ─────────────────────────────────────────────
+  #  Stage 5: SBOM Generation & Dependency Vulnerability Scanning (SCA)
+  # ─────────────────────────────────────────────
+  sbom-and-sca:
+    name: SBOM & Dependency Security Scan
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          global-json-file: global.json
+          dotnet-quality: 'ga'
+
+      - name: Restore Solution Packages
+        run: dotnet restore ProjectKongor.slnx -v minimal
+
+      - name: Generate CycloneDX SBOM
+        run: ./kongor.ps1 sbom
+
+      - name: Run Dependency Vulnerability Scan (SARIF 2.1.0)
+        run: ./kongor.ps1 scan -OutputFile artifacts/dependency-vulnerabilities.sarif
+
+      - name: Enforce Zero Unmitigated High/Critical NuGet Advisories
+        run: |
+          $baselineSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+          $baselinePath = "scripts/.nuget_vulnerability_baseline.json"
+          if (Test-Path -LiteralPath $baselinePath) {
+            $today = (Get-Date).Date
+            $parsedBaseline = Get-Content -LiteralPath $baselinePath -Raw | ConvertFrom-Json
+            foreach ($entry in $parsedBaseline) {
+              $exp = if ($entry.expiresOn -is [datetime]) { $entry.expiresOn.Date } else { [datetime]::Parse([string]$entry.expiresOn, [System.Globalization.CultureInfo]::InvariantCulture).Date }
+              if ($exp -ge $today) { [void]$baselineSet.Add("$($entry.id)@$($entry.version)") }
+            }
+          }
+          $sarif = Get-Content -LiteralPath "artifacts/dependency-vulnerabilities.sarif" -Raw | ConvertFrom-Json
+          $blocking = [System.Collections.Generic.List[string]]::new()
+          $sarifResults = $sarif.runs[0].results
+          if ($null -ne $sarifResults) {
+            foreach ($res in $sarifResults) {
+              $sev = [string]$res.properties.severity
+              $pkgKey = "$($res.properties.package)@$($res.properties.version)"
+              if ($sev -ieq "Critical") {
+                $blocking.Add("CRITICAL: $pkgKey ($($res.properties.advisoryUrl))")
+              } elseif ($sev -ieq "High" -and -not $baselineSet.Contains($pkgKey)) {
+                $blocking.Add("HIGH: $pkgKey ($($res.properties.advisoryUrl))")
+              }
+            }
+          }
+          if ($blocking.Count -gt 0) {
+            $blocking | Select-Object -Unique | ForEach-Object { Write-Error $_ }
+            throw "Found $($blocking.Count) unmitigated High/Critical NuGet advisories. Upgrade in Directory.Packages.props."
+          }
+          Write-Host "[SCA-GATE] PASS: 0 Critical and 0 unmitigated High NuGet advisories."
+
+      - name: Upload Dependency SARIF to GitHub Code Scanning
+        if: ${{ always() && !github.event.repository.private }}
+        uses: github/codeql-action/upload-sarif@9418214df1f2c4b8128c770156c409013b07d6b9 # v3
+        continue-on-error: true
+        with:
+          sarif_file: artifacts/dependency-vulnerabilities.sarif
+          category: "/tool:kongor-dependency-scanner"
+
+      - name: Upload Security & SBOM Artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: security-and-sbom-artifacts
+          path: |
+            artifacts/sbom*.json
+            artifacts/*.sarif
+          retention-days: 90

@@ -1,0 +1,38 @@
+# Project KONGOR V (PKV) Code Owners
+# Canonical repository: https://github.com/guccid0nut/PKV
+# Maintainer & Co-Maintainer Runbook: docs/operations/MAINTAINER_RUNBOOK.md
+
+# Global fallback & governance
+*                       @guccid0nut
+/.github/               @guccid0nut
+/LICENSE                @guccid0nut
+/NOTICE                 @guccid0nut
+/REUSE.toml             @guccid0nut
+/SECURITY.md            @guccid0nut
+/THIRD_PARTY_NOTICES.md @guccid0nut
+/INTEROPERABILITY_AND_DMCA.md @guccid0nut
+/NAMING_POLICY.md       @guccid0nut
+/CHANGELOG.md           @guccid0nut
+/README.md              @guccid0nut
+/CONTRIBUTING.md        @guccid0nut
+
+# Security, Moderation & Release Operations (require maintainer sign-off)
+/docs/operations/       @guccid0nut
+/docs/security/         @guccid0nut
+/scripts/ops/           @guccid0nut
+/scripts/release/       @guccid0nut
+/src/services/master-server/Configuration/Store/RestrictedEntitlements.json @guccid0nut
+
+# Core subsystems
+/native/                @guccid0nut
+/src/apps/              @guccid0nut
+/src/services/          @guccid0nut
+/src/libs/              @guccid0nut
+/src/extensions/        @guccid0nut
+/src/tools/             @guccid0nut
+/tools/                 @guccid0nut
+/docs/                  @guccid0nut
+/infra/                 @guccid0nut
+/scripts/               @guccid0nut
+/tests/                 @guccid0nut
+/config/                @guccid0nut
