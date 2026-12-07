@@ -64,9 +64,15 @@ Thank you for pioneering the original open-source Project KONGOR foundation and 
 
 ---
 
+## 🎨 HoN OMG - A Beast when it comes to Map Artistic Design and Cinematics
+
+Thanks for your work on the seasonal maps, upgrading to new maps, and for all of the content creation over the years.
+
+---
+
 ## 🏅 Honorable Mentions: Original Project KONGOR Devs, Staff & Community Family
 
-- **`crazyboi` & `tarrexd`:** Deep appreciation and respect for your original Project KONGOR development work that helped bring community services and multiplayer back online.
+- **`crazyboi` & `tarrexd` & `mrhappyasthma`:** Deep appreciation and respect for your original Project KONGOR development work that helped bring community services and multiplayer back online.
 - **`Loopish`, `Honorme`, & `Mizzroses`:** Thank you for your tireless dedication as original Project KONGOR staff volunteers alongside **`[K]ONGOR`** and **`korDen` (`Korden`)**—supporting players, moderating the community, and keeping Newerth welcoming when players needed a home most.
 - **`Eckko`:** Special gratitude for your work on `honmasterserver`, your contributions to the `10v10` maps, your openness in sharing your work, and for encouraging the community to unite behind Project KONGOR so matchmaking could succeed for everyone.
 - **`frankthetank`:** Heartfelt shout-out and appreciation for your work on **`HoNfigurator`**, empowering volunteer server hosts across the community to spin up, monitor, and manage dedicated Newerth game servers with ease.
