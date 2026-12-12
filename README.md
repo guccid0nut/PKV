@@ -35,6 +35,10 @@
 
 ---
 
+[![guccid0nut/pkv, explained in a one-minute video](https://gitdiagram.com/api/video/file?username=guccid0nut&repo=pkv&format=poster)](https://gitdiagram.com/guccid0nut/pkv/video)
+
+---
+
 > [!IMPORTANT]
 > ### ⚖️ Video Game Preservation, Provenance & Non-Affiliation Notice
 > **Project KONGOR V (`PKV`) is an independent, non-profit video game preservation and interoperability initiative maintained by `guccidonut`.**

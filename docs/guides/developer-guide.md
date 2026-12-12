@@ -235,3 +235,5 @@ Per project standards:
    - **Catalog**: File discovered items into `docs/ISSUES.md`.
    - **Patch**: Implement minimal, high-precision code or config corrections.
    - **Validate**: Execute fast automated tests (`dotnet test`) and verify zero regressions.
+
+[![Watch a one-minute video tour of pkv](https://gitdiagram.com/video-badge.svg)](https://gitdiagram.com/guccid0nut/pkv/video)
